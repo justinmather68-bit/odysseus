@@ -68,6 +68,54 @@ class RenameUserRequest(BaseModel):
 SESSION_COOKIE = "odysseus_session"
 
 
+# ---------------------------------------------------------------------------
+# Settings secret-scrubbing (module-level + pure, so it's unit-testable)
+# ---------------------------------------------------------------------------
+_SECRET_KEY_PATTERNS = (
+    "_api_key", "_apikey", "_password", "_passwd", "_pass", "_pwd",
+    "_secret", "_client_secret", "_token", "_access_token", "_refresh_token",
+    "_credential", "_credentials", "_key",
+)
+_SECRET_KEY_ALLOW = ("google_pse_cx",)  # public identifiers, not secrets
+
+
+def _is_secret_key(name: str) -> bool:
+    n = (name or "").lower()
+    if n in _SECRET_KEY_ALLOW:
+        return False
+    return any(n.endswith(p) or n == p.lstrip("_") for p in _SECRET_KEY_PATTERNS)
+
+
+def _scrub_value(key, value):
+    """Mask secret-shaped leaves, recursing into nested dicts/lists so a secret
+    stored under a non-secret parent key (e.g.
+    ``{"email_account": {"smtp_password": "..."}}``) is still blanked. Only
+    non-empty *string* values are blanked; presence is preserved."""
+    if isinstance(value, dict):
+        return {
+            k: ("" if (_is_secret_key(k) and isinstance(v, str) and v)
+                else _scrub_value(k, v))
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_scrub_value(key, item) for item in value]
+    if _is_secret_key(key) and isinstance(value, str) and value:
+        return ""
+    return value
+
+
+def _scrub_settings(settings: dict) -> dict:
+    """Return a copy of settings with secret-shaped values masked (deep).
+
+    The /settings endpoint is reachable without admin (the frontend reads it for
+    keybinds + TTS prefs, and the pre-login page reads it too). Secrets (provider
+    API keys, IMAP/SMTP passwords, OAuth tokens) must NOT be exposed to non-admin
+    or unauthenticated callers — critical when the app is reachable over a
+    Cloudflare tunnel / reverse proxy. Scrubbing is deep and keyed on
+    secret-shaped names, so nested secrets are covered too."""
+    return {k: _scrub_value(k, v) for k, v in (settings or {}).items()}
+
+
 def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
     router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -369,29 +417,6 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         return current
 
     # ---- App settings (admin-managed) ----
-
-    _SECRET_KEY_PATTERNS = ("_api_key", "_password", "_secret", "_token", "_key")
-
-    def _is_secret_key(name: str) -> bool:
-        n = (name or "").lower()
-        if n in ("google_pse_cx",):  # public identifier, not a secret
-            return False
-        return any(n.endswith(p) or n == p.lstrip("_") for p in _SECRET_KEY_PATTERNS)
-
-    def _scrub_settings(settings: dict) -> dict:
-        """Return a copy of settings with secret-shaped values masked.
-
-        Frontend reads /settings without auth for things like keybinds + TTS
-        prefs. Secrets (search-provider keys, IMAP/SMTP passwords) must NOT
-        be exposed to non-admin callers.
-        """
-        scrubbed = {}
-        for k, v in (settings or {}).items():
-            if _is_secret_key(k) and isinstance(v, str) and v:
-                scrubbed[k] = ""  # presence preserved, value blanked
-            else:
-                scrubbed[k] = v
-        return scrubbed
 
     @router.get("/settings")
     async def get_settings(request: Request):
