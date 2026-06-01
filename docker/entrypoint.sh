@@ -64,6 +64,25 @@ for cu in /app/.local/lib/python*/site-packages/nvidia/cu13; do
     fi
 done
 
+# Optional SOPS-encrypted secrets at rest. When /app/secrets.env.enc is
+# present, decrypt it via `sops exec-env` so secrets are injected as env
+# vars JIT and plaintext never touches the container filesystem. See
+# SECURITY.md ("Encrypting Secrets At Rest") for the user-side workflow.
+SECRETS_ENC="/app/secrets.env.enc"
+if [ -f "$SECRETS_ENC" ]; then
+    if ! command -v sops >/dev/null 2>&1; then
+        echo "entrypoint: $SECRETS_ENC present but 'sops' is not on PATH" >&2
+        exit 1
+    fi
+    if [ -z "${SOPS_AGE_KEY_FILE:-}" ] && [ -z "${SOPS_AGE_KEY:-}" ]; then
+        echo "entrypoint: $SECRETS_ENC present but neither SOPS_AGE_KEY_FILE nor SOPS_AGE_KEY is set" >&2
+        exit 1
+    fi
+    # POSIX re-exec idiom: sh -c 'exec "$@"' rebuilds argv cleanly so
+    # uvicorn still receives the original positional args intact.
+    exec gosu "$PUID:$PGID" sops exec-env "$SECRETS_ENC" 'exec "$@"' -- "$@"
+fi
+
 # Drop root and run the actual app. `gosu` is preferred over `su` /
 # `sudo` because it cleans up the process tree (no extra shell layer)
 # so signals (SIGTERM from `docker stop`) reach uvicorn directly.

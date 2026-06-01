@@ -14,6 +14,12 @@ venv/
 .env
 !.env.example
 
+# SOPS encrypted-at-rest secrets. Plaintext stays local; the .enc file
+# and the .example template are safe to commit. See SECURITY.md.
+secrets.env
+!secrets.env.example
+!secrets.env.enc
+
 # Data — all user data stays local
 data/
 !services/hwfit/data/
